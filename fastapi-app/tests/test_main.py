@@ -1,19 +1,44 @@
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-import main
-from main import app, save_todos, load_todos, TodoItem
+from database import Base, Todo, get_session
+from main import app, TodoItem
 
 client = TestClient(app)
+TestSession = None
+
 
 @pytest.fixture(autouse=True)
-def setup_and_teardown(tmp_path, monkeypatch):
-    # 실제 todo.json 대신 테스트마다 새 임시 파일 사용 (본인 데이터 보호 + 테스트 간 격리)
-    # TODO_FILE 은 본인 main.py의 파일 경로 변수명에 맞게 수정 (Path 객체 그대로 넘김, str()로 감싸지 않음)
-    monkeypatch.setattr(main, "TODO_FILE", tmp_path / "todo.json")
-    save_todos([])  # 테스트 전 초기화
-    return
-    # 테스트 후 정리: tmp_path 와 monkeypatch 가 자동으로 원상 복구
+def setup_and_teardown():
+    # 실제 DB 대신 테스트마다 새 인메모리 SQLite 사용 (본인 데이터 보호 + 테스트 간 격리)
+    # StaticPool: 요청을 처리하는 다른 스레드도 같은 인메모리 DB 를 보게 한다
+    global TestSession
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    TestSession = sessionmaker(engine, expire_on_commit=False)
+
+    def override_get_session():
+        with TestSession() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_get_session
+    yield
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def save_todos(todos: list[TodoItem]) -> None:  # 테스트 데이터 넣기
+    with TestSession() as session:
+        session.add_all(Todo(**t.model_dump()) for t in todos)
+        session.commit()
+
+
+def load_todos() -> list[TodoItem]:              # DB 에 실제로 저장됐는지 확인
+    with TestSession() as session:
+        return [TodoItem.model_validate(t) for t in session.scalars(select(Todo).order_by(Todo.id))]
 
 def test_get_todos_empty():
     response = client.get("/todos")
@@ -191,12 +216,9 @@ def test_completed_only_request_sets_stage():
     response = client.put("/todos/1", json={"title": "Test", "completed": True})  # stage 를 모르는 기존 클라이언트
     assert (response.json()["stage"], response.json()["completed"]) == ("done", True)
 
-def test_legacy_data_without_stage():
-    main.TODO_FILE.write_text(
-        '[{"id": 1, "title": "A", "completed": true}, {"id": 2, "title": "B", "completed": false}]',
-        encoding="utf-8",
-    )
-    assert [t["stage"] for t in client.get("/todos").json()] == ["done", "todo"]  # 기존 todo.json 도 그대로 읽힌다
+def test_search_treats_wildcards_literally():
+    save_todos([TodoItem(id=1, title="100% 완료"), TodoItem(id=2, title="1000 단어")])
+    assert [t["id"] for t in client.get("/todos", params={"q": "100%"}).json()] == [1]  # % 가 와일드카드로 쓰이지 않는다
 
 def test_status_filter_with_stages():
     save_todos([TodoItem(id=1, title="A"), TodoItem(id=2, title="B", stage="doing"), TodoItem(id=3, title="C", stage="done")])

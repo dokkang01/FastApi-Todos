@@ -18,11 +18,11 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 # 실행에 필요한 파일만 복사 (root 소유, appuser는 읽기만 가능)
-COPY main.py todo.json ./
+COPY main.py database.py ./
 COPY templates/ ./templates/
 
-# 앱이 저장해야 하는 데이터 파일만 appuser에게 쓰기 권한을 준다
-RUN chown appuser:appuser todo.json
+# MySQL 설정(DB_HOST)이 없을 때 쓰는 SQLite 폴더만 appuser에게 쓰기 권한을 준다
+RUN mkdir data && chown appuser:appuser data
 
 # 이후 명령은 appuser 권한으로 실행
 USER appuser

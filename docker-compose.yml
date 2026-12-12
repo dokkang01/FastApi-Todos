@@ -16,6 +16,43 @@ services:
 # fastapi-app 서비스의 ports 아래에 추가 (앞의 들여쓰기 4칸까지 그대로)
     environment:
       - PYTHONUNBUFFERED=1        # 로그를 버퍼링 없이 바로 stdout으로 출력
+      - DB_HOST=mysql             # 아래 mysql 서비스 (같은 네트워크 안에서는 서비스 이름이 주소)
+      - DB_PORT=3306
+      - DB_NAME=${MYSQL_DATABASE:?.env 에 MYSQL_DATABASE 를 설정하세요}
+      - DB_USER=${MYSQL_USER:?.env 에 MYSQL_USER 를 설정하세요}
+      - DB_PASSWORD=${MYSQL_PASSWORD:?.env 에 MYSQL_PASSWORD 를 설정하세요}
+    depends_on:
+      mysql:
+        condition: service_healthy   # MySQL 이 접속을 받을 수 있을 때까지 기다렸다가 시작
+
+  mysql:
+    image: mysql:8.4                            # 8.4 LTS
+    container_name: mysql
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:3306:3306"                   # 서버 자신에게만 공개 (DB 클라이언트로 직접 접속할 때)
+    environment:                                # 값은 docker-compose.yml 옆의 .env 파일에서 읽는다 (git 에 올리지 않음)
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?.env 에 MYSQL_ROOT_PASSWORD 를 설정하세요}
+      - MYSQL_DATABASE=${MYSQL_DATABASE}        # 처음 시작할 때 DB 와 앱 전용 계정을 자동 생성
+      - MYSQL_USER=${MYSQL_USER}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci   # 한글 저장 + 대소문자 무시 검색
+    volumes:
+      - mysql-data:/var/lib/mysql               # 데이터 유지 (컨테이너를 다시 만들어도 남는다)
+    healthcheck:
+      # 127.0.0.1(TCP) 로 확인: 초기화 중 임시 서버(네트워크 꺼짐)를 '준비됨'으로 착각하지 않게
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - loadtest-net
+
   sonarqube:
     image: sonarqube:26.9.0.129388-community
     container_name: sonarqube
@@ -192,3 +229,4 @@ volumes:                                        # ← 최상위(0칸)로 이동
   influxdb-data:
   loki-data:
   alloy-data:
+  mysql-data:
